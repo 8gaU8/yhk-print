@@ -7,7 +7,7 @@
 [uv](https://docs.astral.sh/uv/)が必要です。
 
 ```sh
-uv tool install ~/Desktop/yhk-print
+uv tool install git+https://github.com/8gaU8/yhk-print
 ```
 
 ## Raspberry Pi（Linux）
