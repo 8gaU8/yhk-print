@@ -1,0 +1,14 @@
+[project]
+name = "yhk-print"
+version = "0.1.0"
+description = "Print images on a YHK-C304 thermal printer over USB or Bluetooth from macOS"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["bleak>=3.0", "libusb-package>=1.0.26.3", "pillow>=11", "pyusb>=1.3.1"]
+
+[project.scripts]
+yhk-print = "yhk_print:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
