@@ -1,19 +1,29 @@
+#!/usr/bin/env python3
 """Print an image on a YHK-C304 thermal printer over USB or Bluetooth LE."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import glob
+import os
+import re
+import select
 import sys
 import time
-from typing import Any
+from collections.abc import Callable
+from functools import partial
+from typing import Any, BinaryIO
 
-import libusb_package
-import usb.core
-import usb.util
-from bleak import BleakClient, BleakScanner
-from bleak.exc import BleakError
 from PIL import Image, ImageChops, ImageOps
+
+LINUX = sys.platform == "linux"
+if not LINUX:  # There the kernel's printer driver is enough, and only Pillow is needed.
+    import libusb_package
+    import usb.core
+    import usb.util
+    from bleak import BleakClient, BleakScanner
+    from bleak.exc import BleakError
 
 WIDTH = 384  # dots, 48 mm
 DOTS_PER_MM = 8
@@ -38,14 +48,15 @@ class PrintError(Exception):
     """A failure to show to the user without a traceback."""
 
 
-def render(path: str, *, rotate: int = 0, dither: bool = True) -> Image.Image:
+def render(path: str | BinaryIO, *, rotate: int = 0, dither: bool = True) -> Image.Image:
     """Load an image as black and white, scaled to the full paper width."""
     with Image.open(path) as source:
+        source.draft(None, (2 * WIDTH, 2 * WIDTH))  # Decodes large JPEGs at a reduced size.
         image = ImageOps.exif_transpose(source).convert("RGBA")
     if rotate:
         image = image.rotate(-rotate, expand=True)
-    paper = Image.new("RGBA", image.size, "white")
-    gray = Image.alpha_composite(paper, image).convert("L")
+    gray = Image.new("L", image.size, "white")
+    gray.paste(image.convert("L"), mask=image.getchannel("A"))
     height = max(1, round(gray.height * WIDTH / gray.width))
     mode = Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE
     return gray.resize((WIDTH, height), Image.Resampling.LANCZOS).convert("1", dither=mode)
@@ -64,9 +75,10 @@ def build_blocks(image: Image.Image, lines: int) -> list[bytes]:
     return blocks
 
 
-def check_reply(reply: bytes) -> None:
-    if b"VOLT=" in reply:
-        return
+def check_reply(reply: bytes) -> float:
+    """Return the battery voltage, or fail if the printer did not confirm."""
+    if match := re.search(rb"VOLT=(\d+)mv", reply):
+        return int(match[1]) / 1000
     detail = f"unexpected reply {reply!r}" if reply else "no reply"
     raise PrintError(
         f"the printer did not confirm the image ({detail}). Check the paper; "
@@ -74,7 +86,11 @@ def check_reply(reply: bytes) -> None:
     )
 
 
-def find_usb() -> tuple[Any, Any] | None:
+def find_usb() -> Callable[[Image.Image | None], float] | None:
+    """Return a function that prints on the connected printer, if there is one."""
+    if LINUX:
+        paths = sorted(glob.glob("/dev/usb/lp*"))
+        return partial(print_lp, paths[0]) if paths else None
     devices = usb.core.find(
         find_all=True,
         idVendor=USB_VENDOR,
@@ -85,11 +101,44 @@ def find_usb() -> tuple[Any, Any] | None:
         for configuration in device:
             for interface in configuration:
                 if interface.bInterfaceClass == USB_PRINTER_CLASS:
-                    return device, interface
+                    return partial(print_usb, device, interface)
     return None
 
 
-def print_usb(device: Any, interface: Any, image: Image.Image) -> None:
+def print_blocks(
+    read: Callable[[float], bytes],
+    write: Callable[[bytes], None],
+    image: Image.Image | None,
+) -> float:
+    """Print over USB and return the battery voltage; without an image only ask for it.
+
+    `read` returns what arrives in some seconds, or b"" when silent.
+    """
+
+    def reply(timeout: float) -> bytes:
+        data, deadline = b"", time.monotonic() + timeout
+        while time.monotonic() < deadline and not re.search(rb"VOLT=\d+mv|err:", data):
+            data += read(0.1)
+        return data
+
+    blocks = build_blocks(image, USB_BLOCK_LINES) if image else []
+    while reply(0.1):
+        pass  # A late reply to a failed job must not confirm this one.
+    write(STATUS)
+    hello = reply(5)
+    if b"VOLT=" not in hello:
+        raise PrintError(
+            "the USB device did not answer as a YHK-C304. If it is one, turn it off and on."
+        )
+    voltage = check_reply(hello)
+    for block in blocks:
+        write(block)
+        write(STATUS)
+        voltage = check_reply(reply(15))
+    return voltage
+
+
+def print_usb(device: Any, interface: Any, image: Image.Image | None) -> float:
     def endpoint(direction: int) -> Any:
         return next(
             item
@@ -98,13 +147,10 @@ def print_usb(device: Any, interface: Any, image: Image.Image) -> None:
         )
 
     def read(timeout: float) -> bytes:
-        reply, deadline = b"", time.monotonic() + timeout
-        while time.monotonic() < deadline and b"VOLT=" not in reply and b"err:" not in reply:
-            try:
-                reply += bytes(incoming.read(512, 100))
-            except usb.core.USBTimeoutError:
-                continue
-        return reply
+        try:
+            return bytes(incoming.read(512, round(timeout * 1000)))
+        except usb.core.USBTimeoutError:
+            return b""
 
     def write(data: bytes) -> None:
         while data:
@@ -113,19 +159,39 @@ def print_usb(device: Any, interface: Any, image: Image.Image) -> None:
     incoming, outgoing = endpoint(usb.util.ENDPOINT_IN), endpoint(usb.util.ENDPOINT_OUT)
     usb.util.claim_interface(device, interface.bInterfaceNumber)
     try:
-        while read(0.1):
-            pass  # A late reply to a failed job must not confirm this one.
-        write(STATUS)
-        if b"VOLT=" not in read(5):
-            raise PrintError(
-                "the USB device did not answer as a YHK-C304. If it is one, turn it off and on."
-            )
-        for block in build_blocks(image, USB_BLOCK_LINES):
-            write(block)
-            write(STATUS)
-            check_reply(read(15))
+        return print_blocks(read, write, image)
     finally:
         usb.util.dispose_resources(device)
+
+
+def print_lp(path: str, image: Image.Image | None) -> float:
+    """Print through the Linux kernel's USB printer device, such as /dev/usb/lp0."""
+    try:
+        device = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    except PermissionError:
+        raise PrintError(
+            f"no permission to use {path}. Run: sudo usermod -aG lp $USER, then log in again."
+        ) from None
+
+    def read(timeout: float) -> bytes:
+        try:
+            if select.select([device], [], [], timeout)[0] and (data := os.read(device, 512)):
+                return data
+        except BlockingIOError:
+            pass
+        time.sleep(0.01)  # An empty packet also counts as readable.
+        return b""
+
+    def write(data: bytes) -> None:
+        while data:
+            if not select.select([], [device], [], 20)[1]:
+                raise PrintError("the printer stopped accepting data. Turn it off and on.")
+            data = data[os.write(device, data) :]
+
+    try:
+        return print_blocks(read, write, image)
+    finally:
+        os.close(device)
 
 
 async def print_ble(image: Image.Image) -> None:
@@ -163,13 +229,21 @@ def main() -> None:
         help="connection; auto uses USB when plugged in, otherwise Bluetooth (default)",
     )
     parser.add_argument(
-        "--rotate", type=int, choices=(0, 90, 180, 270), default=0, help="degrees clockwise"
+        "--rotate",
+        type=int,
+        choices=(0, 90, 180, 270),
+        default=0,
+        help="degrees clockwise",
     )
     parser.add_argument(
-        "--no-dither", action="store_true", help="plain black and white, for text and QR codes"
+        "--no-dither",
+        action="store_true",
+        help="plain black and white, for text and QR codes",
     )
     parser.add_argument(
-        "--preview", metavar="FILE", help="save the result as an image instead of printing"
+        "--preview",
+        metavar="FILE",
+        help="save the result as an image instead of printing",
     )
     args = parser.parse_args()
     try:
@@ -181,16 +255,25 @@ def main() -> None:
             return
         if image.height > 0xFFFF:
             raise PrintError(f"the image is too long to print ({length})")
+        if LINUX and args.via == "ble":
+            raise PrintError("Bluetooth is not supported on Linux")
         found = None if args.via == "ble" else find_usb()
-        if args.via == "usb" and found is None:
+        if found is None and (LINUX or args.via == "usb"):
             raise PrintError("no YHK-C304 is connected by USB")
         print(f"Printing {length} over {'USB' if found else 'Bluetooth'}...")
         if found:
-            print_usb(*found, image)
+            found(image)
         else:
-            asyncio.run(print_ble(image))
+            try:
+                asyncio.run(print_ble(image))
+            except BleakError as error:
+                raise PrintError(error) from error
         print("Done")
-    except (PrintError, BleakError, OSError, ValueError) as error:
+    except (PrintError, OSError, ValueError) as error:
         sys.exit(f"yhk-print: {error}")
     except KeyboardInterrupt:
         sys.exit("yhk-print: cancelled. If the printer stays silent, turn it off and on.")
+
+
+if __name__ == "__main__":
+    main()

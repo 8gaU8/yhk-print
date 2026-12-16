@@ -1,0 +1,13 @@
+[Unit]
+Description=Print images sent over HTTP on a YHK-C304
+
+[Service]
+User=pi
+SupplementaryGroups=lp
+WorkingDirectory=/home/pi/yhk-print
+ExecStart=/usr/bin/python3 -m yhk_print.server
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

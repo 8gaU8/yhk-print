@@ -1,4 +1,7 @@
+import os
+import socket
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -105,6 +108,46 @@ class UsbTests(unittest.TestCase):
         with self.assertRaisesRegex(yhk.PrintError, "did not answer"):
             yhk.print_usb(None, printer, self.image)
         self.assertEqual(printer.received, yhk.STATUS)
+
+
+class LinuxTests(unittest.TestCase):
+    """A socket stands in for /dev/usb/lp0: both are read and written without blocking."""
+
+    def run_job(self, image: Image.Image, stale: bytes = b"") -> bytes:
+        ours, printer = socket.socketpair()
+        ours.setblocking(False)
+        received = bytearray()
+
+        def answer() -> None:
+            while data := printer.recv(4096):
+                received.extend(data)
+                if received.endswith(yhk.STATUS):
+                    printer.sendall(REPLY[:10])
+                    printer.sendall(REPLY[10:])
+
+        printer.sendall(stale)
+        thread = threading.Thread(target=answer)
+        thread.start()
+        try:
+            with patch.object(yhk.os, "open", lambda *_: os.dup(ours.fileno())):
+                yhk.print_lp("/dev/usb/lp0", image)
+        finally:
+            ours.close()
+            thread.join(5)
+            printer.close()
+        return bytes(received)
+
+    def test_prints_every_block_and_skips_a_stale_reply(self) -> None:
+        image = Image.effect_noise((384, 250), 80).convert("1")
+        expected = yhk.STATUS + b"".join(b + yhk.STATUS for b in yhk.build_blocks(image, 120))
+        self.assertEqual(self.run_job(image, stale=REPLY), expected)
+
+    def test_explains_missing_permission(self) -> None:
+        with (
+            patch.object(yhk.os, "open", side_effect=PermissionError),
+            self.assertRaisesRegex(yhk.PrintError, "usermod"),
+        ):
+            yhk.print_lp("/dev/usb/lp0", Image.new("1", (384, 8)))
 
 
 if __name__ == "__main__":
