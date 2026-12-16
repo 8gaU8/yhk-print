@@ -99,3 +99,7 @@ yhk-print photo.jpg --preview preview.png  # 印刷せず、仕上がりを画�
 ```sh
 uv run python -m unittest discover -s tests
 ```
+
+## ライセンス
+
+[MIT](LICENSE)
