@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import glob
+import math
 import os
 import re
 import select
@@ -53,7 +54,42 @@ class PrintError(Exception):
     """A failure to show to the user without a traceback."""
 
 
-def render(path: str | BinaryIO, *, rotate: int = 0, dither: bool = True) -> Image.Image:
+def halftone_spacing(text: str) -> float:
+    """Parse the distance between halftone dots in mm."""
+    spacing = float(text)
+    if not 0.5 <= spacing <= 5:  # Also refuses nan.
+        raise ValueError("the halftone spacing must be 0.5 to 5 mm")
+    return spacing
+
+
+def apply_halftone(gray: Image.Image, spacing: float) -> Image.Image:
+    """Turn gray into round dots on a 45 degree grid, `spacing` mm apart."""
+    size = round(spacing * DOTS_PER_MM * math.sqrt(2))  # This square tile holds two dots.
+    turn = 2 * math.pi / size
+
+    def height(index: int) -> tuple[float, int]:  # Highest where a dot starts to grow.
+        y, x = divmod(index, size)
+        wave = math.cos((x + y) * turn) + math.cos((x - y) * turn)
+        return round(wave, 9), index * 37 % (size * size)  # Scatters ties, or they form stripes.
+
+    # Ranking the heights makes every gray level blacken its exact share of the tile.
+    tile = bytearray(size * size)
+    for rank, index in enumerate(sorted(range(size * size), key=height)):
+        tile[index] = 1 + rank * 255 // len(tile)
+    thresholds = Image.new("L", gray.size)
+    square = Image.frombytes("L", (size, size), bytes(tile))
+    for x in range(0, gray.width, size):
+        thresholds.paste(square, (x, 0))
+    row = thresholds.crop((0, 0, gray.width, size))
+    for y in range(size, gray.height, size):
+        thresholds.paste(row, (0, y))
+    darker = ImageChops.subtract(thresholds, gray)
+    return darker.point(lambda value: 0 if value else 255).convert("1", dither=Image.Dither.NONE)
+
+
+def render(
+    path: str | BinaryIO, *, rotate: int = 0, dither: bool = True, halftone: float | None = None
+) -> Image.Image:
     """Load an image as black and white, scaled to the full paper width."""
     with Image.open(path) as source:
         source.draft(None, (2 * WIDTH, 2 * WIDTH))  # Decodes large JPEGs at a reduced size.
@@ -63,8 +99,10 @@ def render(path: str | BinaryIO, *, rotate: int = 0, dither: bool = True) -> Ima
     gray = Image.new("L", image.size, "white")
     gray.paste(image.convert("L"), mask=image.getchannel("A"))
     height = max(1, round(gray.height * WIDTH / gray.width))
-    mode = Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE
-    return gray.resize((WIDTH, height), Image.Resampling.LANCZOS).convert("1", dither=mode)
+    gray = gray.resize((WIDTH, height), Image.Resampling.LANCZOS)
+    if halftone:
+        return apply_halftone(gray, halftone)
+    return gray.convert("1", dither=Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE)
 
 
 def build_blocks(image: Image.Image, lines: int) -> list[bytes]:
@@ -272,10 +310,15 @@ def main() -> None:
         default=0,
         help="degrees clockwise",
     )
-    parser.add_argument(
-        "--no-dither",
-        action="store_true",
-        help="plain black and white, for text and QR codes",
+    tone = parser.add_mutually_exclusive_group()
+    tone.add_argument(
+        "--no-dither", action="store_true", help="plain black and white, for text and QR codes"
+    )
+    tone.add_argument(
+        "--halftone",
+        metavar="MM",
+        type=halftone_spacing,
+        help="print round dots this far apart (0.5 to 5; try 1)",
     )
     parser.add_argument(
         "--preview",
@@ -284,7 +327,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     try:
-        image = render(args.image, rotate=args.rotate, dither=not args.no_dither)
+        image = render(
+            args.image, rotate=args.rotate, dither=not args.no_dither, halftone=args.halftone
+        )
         length = f"{WIDTH // DOTS_PER_MM} x {image.height / DOTS_PER_MM:.0f} mm"
         if args.preview:
             image.save(args.preview)

@@ -61,6 +61,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.call("/print", picture()), (200, expected))
         self.assertEqual(self.call("/print?rotate=90&dither=0", picture())[1]["length_mm"], 96)
         self.assertEqual([job.size for job in self.jobs], [(384, 192), (384, 768)])
+        self.assertEqual(self.call("/print?halftone=1.5", picture()), (200, expected))
+        self.assertNotEqual(self.jobs[2].tobytes(), self.jobs[0].tobytes())
 
     def test_status_does_not_print(self) -> None:
         self.assertEqual(self.call("/status"), (200, {"voltage": 4.1}))
@@ -72,6 +74,10 @@ class ServerTests(unittest.TestCase):
             ("/print", picture()[:60], {}, 400),
             ("/print?rotate=45", picture(), {}, 400),
             ("/print?rotat=90", picture(), {}, 400),
+            ("/print?halftone=0.1", picture(), {}, 400),
+            ("/print?halftone=nan", picture(), {}, 400),
+            ("/print?halftone=big", picture(), {}, 400),
+            ("/print?halftone=1&dither=0", picture(), {}, 400),
             ("/print", picture((10, 2000)), {}, 400),
             ("/print", b"", {}, 413),
             ("/print", picture(), {"Origin": "https://example.com"}, 403),

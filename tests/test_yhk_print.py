@@ -79,6 +79,18 @@ class RenderTests(unittest.TestCase):
         image = self.render(source, rotate=90, dither=False)
         self.assertEqual((image.getpixel((380, 200)), image.getpixel((3, 200))), (0, 255))
 
+    def test_halftone_keeps_the_brightness_in_separate_dots(self) -> None:
+        for spacing in (0.5, 1, 1.5, 5):
+            for level in (0, 64, 128, 191, 255):
+                with self.subTest(spacing=spacing, level=level):
+                    gray = Image.new("L", (384, 792), level)
+                    image = yhk.apply_halftone(gray, spacing)
+                    white = image.convert("L").resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+                    self.assertAlmostEqual(white, level, delta=8)  # 36 steps at 0.5 mm
+        # At 1 mm a light gray has a dot at the corner and the next one half a tile away.
+        light = yhk.apply_halftone(Image.new("L", (384, 22), 230), 1)
+        self.assertEqual([light.getpixel(at) for at in ((0, 0), (5, 0), (11, 0))], [0, 255, 0])
+
     def test_blocks_cover_every_row_once(self) -> None:
         image = Image.effect_noise((384, 250), 80).convert("1")
         blocks = yhk.build_blocks(image, 120)

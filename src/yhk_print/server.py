@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from PIL import Image
 
-from . import DOTS_PER_MM, LINUX, PrintError, find_printer, render
+from . import DOTS_PER_MM, LINUX, PrintError, find_printer, halftone_spacing, render
 
 MAX_BYTES = 20_000_000
 MAX_LENGTH_MM = 1000  # A very tall image sent by mistake would empty the roll.
@@ -37,11 +37,20 @@ def use_printer(image: Image.Image | None) -> float:
 def print_image(data: bytes, query: str) -> dict[str, object]:
     options = dict(parse_qsl(query, keep_blank_values=True))
     rotate, dither = options.pop("rotate", "0"), options.pop("dither", "1")
+    spacing = options.pop("halftone", None)
     if options or rotate not in ("0", "90", "180", "270") or dither not in ("0", "1"):
-        raise RequestError(400, "options are rotate=0|90|180|270 and dither=0|1")
+        raise RequestError(400, "options are rotate=0|90|180|270, dither=0|1 and halftone=MM")
+    if spacing is not None and dither == "0":
+        raise RequestError(400, "halftone and dither=0 cannot be combined")
+    try:
+        halftone = None if spacing is None else halftone_spacing(spacing)
+    except ValueError:
+        raise RequestError(400, "halftone must be 0.5 to 5 (mm)") from None
     with printer_lock:
         try:
-            image = render(io.BytesIO(data), rotate=int(rotate), dither=dither == "1")
+            image = render(
+                io.BytesIO(data), rotate=int(rotate), dither=dither == "1", halftone=halftone
+            )
         except (
             OSError,
             ValueError,
