@@ -31,7 +31,19 @@ Piの上で直接印刷するときは、`python3 ~/yhk-print/yhk_print/__init__
 
 ## HTTPで印刷
 
-Piに配置すると、同じネットワークの機器から印刷できます。
+Piに配置すると、同じネットワークの機器から印刷できます。Macでは次のコマンドで同じAPIが動きます。
+
+```sh
+uv run yhk-print-server   # http://127.0.0.1:8001 。Ctrl-Cで終了
+```
+
+| | Raspberry Pi | Mac |
+|---|---|---|
+| URL | `http://pi.local:8000` | `http://127.0.0.1:8001` |
+| 使える範囲 | 同じネットワークの機器 | そのMacの中だけ |
+| 接続 | USB | USB。つながっていなければBluetooth |
+
+待ち受けるアドレスとポートは`--host`と`--port`で変えられます。
 
 ```sh
 curl --data-binary @photo.jpg http://pi.local:8000/print
@@ -39,7 +51,7 @@ curl --data-binary @qr.png "http://pi.local:8000/print?rotate=90&dither=0"
 curl http://pi.local:8000/status   # 印刷せず、電池の電圧を調べる
 ```
 
-応答、エラー、上限、プログラムからの呼び出し方は[API.md](API.md)にあります。**認証はないので、同じネットワークにいる人は誰でも印刷できます。** ルーターのポート開放はしないでください。
+応答、エラー、上限、プログラムからの呼び出し方は[API.md](API.md)にあります。**認証はないので、Piでは同じネットワークにいる人は誰でも印刷できます。** ルーターのポート開放はしないでください。
 
 ## 使い方
 

@@ -212,7 +212,8 @@ def print_lp(path: str, image: Image.Image | None) -> float:
         os.close(device)
 
 
-async def print_ble(image: Image.Image) -> None:
+async def print_ble(image: Image.Image | None) -> float:
+    """Print over Bluetooth and return the voltage; without an image only ask for it."""
     device = await BleakScanner.find_device_by_filter(
         lambda found, seen: (seen.local_name or found.name or "").startswith(BLE_NAME_PREFIX),
         timeout=10,
@@ -222,7 +223,7 @@ async def print_ble(image: Image.Image) -> None:
     replies: asyncio.Queue[bytes] = asyncio.Queue()
     async with BleakClient(device) as client:
         await client.start_notify(BLE_NOTIFY, lambda _, data: replies.put_nowait(bytes(data)))
-        [job] = build_blocks(image, image.height)
+        [job] = build_blocks(image, image.height) if image else [b""]
         data = job + STATUS
         for start in range(0, len(data), BLE_CHUNK):
             # Unacknowledged writes overrun the printer and cut long images short.
@@ -234,7 +235,25 @@ async def print_ble(image: Image.Image) -> None:
                     reply += await replies.get()
         except TimeoutError:
             pass
-        check_reply(reply)
+        return check_reply(reply)
+
+
+def find_printer(via: str = "auto") -> tuple[str, Callable[[Image.Image | None], float]]:
+    """Return the connection's name and a function that prints and returns the voltage."""
+    if LINUX and via == "ble":
+        raise PrintError("Bluetooth is not supported on Linux")
+    if via != "ble" and (usb_printer := find_usb()):
+        return "USB", usb_printer
+    if LINUX or via == "usb":
+        raise PrintError("no YHK-C304 is connected by USB")
+
+    def ble_printer(image: Image.Image | None) -> float:
+        try:
+            return asyncio.run(print_ble(image))
+        except BleakError as error:
+            raise PrintError(error) from error
+
+    return "Bluetooth", ble_printer
 
 
 def main() -> None:
@@ -273,19 +292,9 @@ def main() -> None:
             return
         if image.height > 0xFFFF:
             raise PrintError(f"the image is too long to print ({length})")
-        if LINUX and args.via == "ble":
-            raise PrintError("Bluetooth is not supported on Linux")
-        found = None if args.via == "ble" else find_usb()
-        if found is None and (LINUX or args.via == "usb"):
-            raise PrintError("no YHK-C304 is connected by USB")
-        print(f"Printing {length} over {'USB' if found else 'Bluetooth'}...")
-        if found:
-            found(image)
-        else:
-            try:
-                asyncio.run(print_ble(image))
-            except BleakError as error:
-                raise PrintError(error) from error
+        name, printer = find_printer(args.via)
+        print(f"Printing {length} over {name}...")
+        printer(image)
         print("Done")
     except (PrintError, OSError, ValueError) as error:
         sys.exit(f"yhk-print: {error}")

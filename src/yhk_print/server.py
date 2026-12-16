@@ -1,4 +1,4 @@
-"""Print images sent over HTTP on a YHK-C304 connected by USB.
+"""Print images sent over HTTP on a YHK-C304.
 
 There is no authentication: anyone who can reach the port can print.
 """
@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from PIL import Image
 
-from . import DOTS_PER_MM, PrintError, find_usb, render
+from . import DOTS_PER_MM, LINUX, PrintError, find_printer, render
 
 MAX_BYTES = 20_000_000
 MAX_LENGTH_MM = 1000  # A very tall image sent by mistake would empty the roll.
@@ -30,9 +30,7 @@ class RequestError(Exception):
 
 
 def use_printer(image: Image.Image | None) -> float:
-    printer = find_usb()
-    if printer is None:
-        raise PrintError("no YHK-C304 is connected by USB")
+    _, printer = find_printer()
     return printer(image)
 
 
@@ -104,12 +102,17 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    # IPv4 only: home IPv6 addresses can be reachable from the internet.
-    parser.add_argument("--host", default="0.0.0.0", help="address to listen on")
-    parser.add_argument("--port", type=int, default=8000)
+    # A Raspberry Pi serves the network, a Mac only itself. IPv4 only: home IPv6 addresses
+    # can be reachable from the internet. On a Mac, CatLabel uses port 8000.
+    host, port = ("0.0.0.0", 8000) if LINUX else ("127.0.0.1", 8001)
+    parser.add_argument("--host", default=host, help="address to listen on (default: %(default)s)")
+    parser.add_argument("--port", type=int, default=port, help="(default: %(default)s)")
     args = parser.parse_args()
     print(f"Listening on http://{args.host}:{args.port}", flush=True)
-    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+    try:
+        ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

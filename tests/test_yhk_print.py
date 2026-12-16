@@ -126,6 +126,28 @@ class UsbTests(unittest.TestCase):
         self.assertEqual(printer.received, yhk.STATUS)
 
 
+class FindPrinterTests(unittest.TestCase):
+    def test_prefers_usb_and_falls_back_to_bluetooth_except_on_linux(self) -> None:
+        for linux, via, plugged, expected in (
+            (False, "auto", True, "USB"),
+            (False, "auto", False, "Bluetooth"),
+            (False, "ble", True, "Bluetooth"),
+            (False, "usb", False, None),
+            (True, "auto", True, "USB"),
+            (True, "auto", False, None),
+            (True, "ble", True, None),
+        ):
+            with (
+                self.subTest(linux=linux, via=via, plugged=plugged),
+                patch.object(yhk, "LINUX", linux),
+                patch.object(yhk, "find_usb", lambda plugged=plugged: print if plugged else None),
+            ):
+                if expected:
+                    self.assertEqual(yhk.find_printer(via)[0], expected)
+                else:
+                    self.assertRaises(yhk.PrintError, yhk.find_printer, via)
+
+
 class LinuxTests(unittest.TestCase):
     """A socket stands in for /dev/usb/lp0: both are read and written without blocking."""
 

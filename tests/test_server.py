@@ -36,7 +36,7 @@ class ServerTests(unittest.TestCase):
             return 4.1
 
         for target, name, value in (
-            (server, "find_usb", lambda: printer),
+            (server, "find_printer", lambda: ("USB", printer)),
             (server.Handler, "log_message", lambda *_: None),
         ):
             patcher = patch.object(target, name, value)

@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 yhk-print = "yhk_print:main"
+yhk-print-server = "yhk_print.server:main"
 
 [build-system]
 requires = ["uv_build>=0.9,<1"]
