@@ -45,6 +45,32 @@ uv run yhk-print-server   # http://127.0.0.1:8001 。Ctrl-Cで終了
 
 待ち受けるアドレスとポートは`--host`と`--port`で変えられます。
 
+### Macで自動的に起動する
+
+ログインしたときに起動し、異常終了したら立ち上がり直します。
+
+```sh
+uv tool install .
+cp com.yhk-print.server.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.yhk-print.server.plist
+```
+
+コードを更新したら、入れ直して再起動します。
+
+```sh
+uv tool install --reinstall .
+launchctl kickstart -k gui/$(id -u)/com.yhk-print.server
+```
+
+やめるときは、止めてから設定を消します。
+
+```sh
+launchctl bootout gui/$(id -u)/com.yhk-print.server
+rm ~/Library/LaunchAgents/com.yhk-print.server.plist
+```
+
+記録は`~/Library/Logs/yhk-print-server.log`に残ります。
+
 ```sh
 curl --data-binary @photo.jpg http://pi.local:8000/print
 curl --data-binary @qr.png "http://pi.local:8000/print?rotate=90&dither=0"
