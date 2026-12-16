@@ -55,6 +55,8 @@ cp com.yhk-print.server.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.yhk-print.server.plist
 ```
 
+LANやTailscaleのほかの機器からも使うには、コピーした設定の`yhk-print-server"`の後ろに` --host 0.0.0.0`を加えてから`bootstrap`します。Macがつながっているすべてのネットワークから、**認証なしで**印刷できるようになります。
+
 コードを更新したら、入れ直して再起動します。
 
 ```sh
