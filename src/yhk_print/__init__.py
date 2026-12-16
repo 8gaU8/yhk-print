@@ -35,8 +35,10 @@ STATUS = b"\x1e\x47\x03"
 
 # The USB IDs are the chip maker's generic ones, shared with unrelated devices.
 USB_VENDOR, USB_PRODUCT, USB_PRINTER_CLASS = 0x4C4A, 0x4155, 7
-# Over USB the printer ignores a raster of 480 lines, or one sent with pauses.
-USB_BLOCK_LINES = 120
+# Over USB a raster must arrive within about 30 ms, or the printer ignores it and goes
+# silent. A first-generation Raspberry Pi needs 15 ms for 24 lines, a Mac 6 ms.
+USB_RASTER_LINES = 24
+USB_RASTERS_PER_REPLY = 5
 
 BLE_NAME_PREFIX = "YHK-"
 BLE_WRITE = "49535343-8841-43f4-a8d4-ecbe34729bb3"
@@ -121,7 +123,7 @@ def print_blocks(
             data += read(0.1)
         return data
 
-    blocks = build_blocks(image, USB_BLOCK_LINES) if image else []
+    rasters = build_blocks(image, USB_RASTER_LINES) if image else []
     while reply(0.1):
         pass  # A late reply to a failed job must not confirm this one.
     write(STATUS)
@@ -131,8 +133,8 @@ def print_blocks(
             "the USB device did not answer as a YHK-C304. If it is one, turn it off and on."
         )
     voltage = check_reply(hello)
-    for block in blocks:
-        write(block)
+    for start in range(0, len(rasters), USB_RASTERS_PER_REPLY):
+        write(b"".join(rasters[start : start + USB_RASTERS_PER_REPLY]))
         write(STATUS)
         voltage = check_reply(reply(15))
     return voltage
