@@ -23,6 +23,7 @@ class FakeInterface(list):
     def __init__(self, rasters: int, stale: bytes = b"") -> None:
         self.rasters, self.received = rasters, b""
         self.replies = [stale] if stale else []
+        self.confirmed = self.most_waiting = 0
         super().__init__(
             [
                 SimpleNamespace(bEndpointAddress=0x82, read=self.read),
@@ -33,12 +34,18 @@ class FakeInterface(list):
     def read(self, size: int, timeout: int) -> bytes:
         if not self.replies:
             raise usb.core.USBTimeoutError("timeout")
+        if self.sent_rasters():
+            self.confirmed += 5
         return self.replies.pop(0)
+
+    def sent_rasters(self) -> int:
+        return self.received.count(b"\x1d\x76\x30\x00")
 
     def write(self, data: bytes, timeout: int) -> int:
         accepted = data[:4096]
         self.received += accepted
-        if accepted == yhk.STATUS and self.received.count(b"\x1d\x76\x30\x00") <= self.rasters:
+        self.most_waiting = max(self.most_waiting, self.sent_rasters() - self.confirmed)
+        if self.received.endswith(yhk.STATUS) and self.sent_rasters() <= self.rasters:
             self.replies.append(REPLY)
         return len(accepted)
 
@@ -101,11 +108,16 @@ class UsbTests(unittest.TestCase):
         yhk.print_usb(None, printer, self.image)
         self.assertEqual(printer.received, usb_job(self.image))
 
-    def test_stops_at_the_first_unconfirmed_block(self) -> None:
+    def test_never_overfills_the_printer(self) -> None:
+        printer = FakeInterface(rasters=100)
+        yhk.print_usb(None, printer, Image.new("1", (384, 1000)))
+        self.assertEqual((printer.sent_rasters(), printer.most_waiting), (42, 10))
+
+    def test_stops_when_a_reply_is_missing(self) -> None:
         printer = FakeInterface(rasters=5)
         with self.assertRaisesRegex(yhk.PrintError, "no reply"):
-            yhk.print_usb(None, printer, self.image)
-        self.assertEqual(printer.received.count(b"\x1d\x76\x30\x00"), 10)
+            yhk.print_usb(None, printer, Image.new("1", (384, 1000)))
+        self.assertEqual(printer.sent_rasters(), 15)
 
     def test_sends_no_image_to_a_device_that_does_not_identify_itself(self) -> None:
         printer = FakeInterface(rasters=-1)
@@ -123,9 +135,11 @@ class LinuxTests(unittest.TestCase):
         received = bytearray()
 
         def answer() -> None:
+            answered = 0
             while data := printer.recv(4096):
                 received.extend(data)
-                if received.endswith(yhk.STATUS):
+                while answered < received.count(yhk.STATUS):  # Replies can arrive together.
+                    answered += 1
                     printer.sendall(REPLY[:10])
                     printer.sendall(REPLY[10:])
 
@@ -142,7 +156,7 @@ class LinuxTests(unittest.TestCase):
         return bytes(received)
 
     def test_prints_every_block_and_skips_a_stale_reply(self) -> None:
-        image = Image.effect_noise((384, 250), 80).convert("1")
+        image = Image.linear_gradient("L").resize((384, 250)).convert("1")
         self.assertEqual(self.run_job(image, stale=REPLY), usb_job(image))
 
     def test_explains_missing_permission(self) -> None:

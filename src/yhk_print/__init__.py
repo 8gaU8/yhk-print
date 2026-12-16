@@ -38,7 +38,10 @@ USB_VENDOR, USB_PRODUCT, USB_PRINTER_CLASS = 0x4C4A, 0x4155, 7
 # Over USB a raster must arrive within about 30 ms, or the printer ignores it and goes
 # silent. A first-generation Raspberry Pi needs 15 ms for 24 lines, a Mac 6 ms.
 USB_RASTER_LINES = 24
-USB_RASTERS_PER_REPLY = 5
+# It holds about 15 of these and overwrites the oldest when full. Once it has printed all it
+# holds, it loses the start of what follows. So keep one or two groups waiting in it.
+USB_GROUP = 5
+USB_GROUPS_AHEAD = 2
 
 BLE_NAME_PREFIX = "YHK-"
 BLE_WRITE = "49535343-8841-43f4-a8d4-ecbe34729bb3"
@@ -117,10 +120,18 @@ def print_blocks(
     `read` returns what arrives in some seconds, or b"" when silent.
     """
 
+    received = b""
+
     def reply(timeout: float) -> bytes:
-        data, deadline = b"", time.monotonic() + timeout
-        while time.monotonic() < deadline and not re.search(rb"VOLT=\d+mv|err:", data):
-            data += read(0.1)
+        """Return one reply, keeping any that arrived together with it."""
+        nonlocal received
+        deadline = time.monotonic() + timeout
+        while not (end := re.search(rb"VOLT=\d+mv,DPI=\d+,|err:", received)):
+            if time.monotonic() >= deadline:
+                data, received = received, b""
+                return data
+            received += read(0.1)
+        data, received = received[: end.end()], received[end.end() :]
         return data
 
     rasters = build_blocks(image, USB_RASTER_LINES) if image else []
@@ -133,9 +144,14 @@ def print_blocks(
             "the USB device did not answer as a YHK-C304. If it is one, turn it off and on."
         )
     voltage = check_reply(hello)
-    for start in range(0, len(rasters), USB_RASTERS_PER_REPLY):
-        write(b"".join(rasters[start : start + USB_RASTERS_PER_REPLY]))
-        write(STATUS)
+    waiting = 0
+    for start in range(0, len(rasters), USB_GROUP):
+        if waiting == USB_GROUPS_AHEAD:
+            voltage = check_reply(reply(15))
+            waiting -= 1
+        write(b"".join(rasters[start : start + USB_GROUP]) + STATUS)
+        waiting += 1
+    for _ in range(waiting):
         voltage = check_reply(reply(15))
     return voltage
 
