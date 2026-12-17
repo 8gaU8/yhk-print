@@ -23,9 +23,10 @@ ssh -t pi@pi.local 'sudo apt install -y python3-pil && sudo usermod -aG lp $USER
 Macから配置します。更新するときも同じです。
 
 ```sh
-scp -r src/yhk_print yhk-print.service pi@pi.local:yhk-print/
-ssh -t pi@pi.local 'sudo cp ~/yhk-print/yhk-print.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable yhk-print && sudo systemctl restart yhk-print'
+./update-pi.sh   # pi@pi.local以外なら ./update-pi.sh user@host
 ```
+
+途中でPiの`sudo`のパスワードを聞かれます。最後に`active`と表示されれば、新しいコードでサーバーが動いています。
 
 Piの上で直接印刷するときは、`python3 ~/yhk-print/yhk_print/__init__.py photo.jpg`を使います。オプションは下の「使い方」と同じです。
 
