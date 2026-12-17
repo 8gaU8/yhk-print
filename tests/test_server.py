@@ -72,6 +72,13 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.call("/status"), (200, {"voltage": 4.1}))
         self.assertEqual(self.jobs, [None])
 
+    def test_serves_the_docs(self) -> None:
+        url = f"http://127.0.0.1:{self.http.server_port}/docs"
+        with urllib.request.urlopen(url) as reply:
+            self.assertEqual(reply.headers["Content-Type"], "text/markdown; charset=utf-8")
+            self.assertIn("## GET /docs", reply.read().decode())
+        self.assertEqual(self.jobs, [])
+
     def test_refuses_bad_requests_before_the_printer(self) -> None:
         for path, data, headers, status in (
             ("/print", b"not an image", {}, 400),

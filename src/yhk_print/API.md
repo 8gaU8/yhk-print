@@ -1,6 +1,6 @@
 # HTTP API
 
-`YHK-C304`で画像を印刷するためのAPIです。Raspberry PiでもMacでも同じように使えます。起動の方法は[README](README.md)にあります。
+`YHK-C304`で画像を印刷するためのAPIです。Raspberry PiでもMacでも同じように使えます。起動の方法は[README](../../README.md)にあります。
 
 | 動かす場所 | URL | 使える範囲 |
 |---|---|---|
@@ -13,6 +13,7 @@
 |---|---|
 | [`POST /print`](#post-print) | 画像を印刷する |
 | [`GET /status`](#get-status) | 印刷せず、プリンターの応答と電池の電圧を調べる |
+| [`GET /docs`](#get-docs) | このページをMarkdownで返す |
 
 **認証はありません。** Piでは、同じネットワークにいる人は誰でも印刷できます。ルーターのポート開放はしないでください。
 
@@ -79,6 +80,14 @@ curl http://pi.local:8000/status
 ```
 
 残量（%）は分かりません。プリンターが返すのは電圧だけで、USBでつないでいる間は高めに出ることがあります。
+
+## GET /docs
+
+このページを`text/markdown`で返します。プリンターには問い合わせません。
+
+```sh
+curl http://pi.local:8000/docs
+```
 
 ## エラー
 

@@ -10,6 +10,7 @@ import io
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from PIL import Image
@@ -30,6 +31,7 @@ MAX_LENGTH_MM = 1000  # A very tall image sent by mistake would empty the roll.
 Image.MAX_IMAGE_PIXELS = 12_500_000  # Pillow refuses twice this; a Pi has little memory.
 
 printer_lock = threading.Lock()  # One job at a time; others wait.
+DOCS = (Path(__file__).parent / "API.md").read_bytes()
 
 
 class RequestError(Exception):
@@ -83,7 +85,10 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 30  # seconds without data from the client
 
     def do_GET(self) -> None:
-        self.answer("/status", self.status)
+        if urlsplit(self.path).path == "/docs":
+            self.send(200, "text/markdown; charset=utf-8", DOCS)
+        else:
+            self.answer("/status", self.status)
 
     def do_POST(self) -> None:
         self.answer("/print", self.print)
@@ -110,15 +115,17 @@ class Handler(BaseHTTPRequestHandler):
     def answer(self, path: str, action) -> None:
         try:
             if urlsplit(self.path).path != path:
-                raise RequestError(404, "use POST /print or GET /status")
+                raise RequestError(404, "use POST /print, GET /status or GET /docs")
             status, body = 200, action()
         except RequestError as error:
             status, body = error.status, {"error": str(error)}
         except (PrintError, OSError) as error:
             status, body = 503, {"error": str(error)}
-        data = json.dumps(body).encode() + b"\n"
+        self.send(status, "application/json", json.dumps(body).encode() + b"\n")
+
+    def send(self, status: int, kind: str, data: bytes) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
