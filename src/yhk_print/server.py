@@ -14,7 +14,16 @@ from urllib.parse import parse_qsl, urlsplit
 
 from PIL import Image
 
-from . import DOTS_PER_MM, LINUX, PrintError, find_printer, halftone_spacing, render
+from . import (
+    DARKEST,
+    DOTS_PER_MM,
+    LINUX,
+    PrintError,
+    density_level,
+    find_printer,
+    halftone_spacing,
+    render,
+)
 
 MAX_BYTES = 20_000_000
 MAX_LENGTH_MM = 1000  # A very tall image sent by mistake would empty the roll.
@@ -29,17 +38,23 @@ class RequestError(Exception):
         self.status = status
 
 
-def use_printer(image: Image.Image | None) -> float:
+def use_printer(image: Image.Image | None, density: int = DARKEST) -> float:
     _, printer = find_printer()
-    return printer(image)
+    return printer(image, density)
 
 
 def print_image(data: bytes, query: str) -> dict[str, object]:
     options = dict(parse_qsl(query, keep_blank_values=True))
     rotate, dither = options.pop("rotate", "0"), options.pop("dither", "1")
-    spacing = options.pop("halftone", None)
+    spacing, level = options.pop("halftone", None), options.pop("density", str(DARKEST))
     if options or rotate not in ("0", "90", "180", "270") or dither not in ("0", "1"):
-        raise RequestError(400, "options are rotate=0|90|180|270, dither=0|1 and halftone=MM")
+        raise RequestError(
+            400, "options are rotate=0|90|180|270, dither=0|1, halftone=MM and density=0-31"
+        )
+    try:
+        density = density_level(level)
+    except ValueError:
+        raise RequestError(400, f"density must be 0 to {DARKEST}") from None
     if spacing is not None and dither == "0":
         raise RequestError(400, "halftone and dither=0 cannot be combined")
     try:
@@ -61,7 +76,7 @@ def print_image(data: bytes, query: str) -> dict[str, object]:
         length = round(image.height / DOTS_PER_MM)
         if length > MAX_LENGTH_MM:
             raise RequestError(400, f"the image would be {length} mm long; the limit is 1000")
-        return {"printed": True, "length_mm": length, "voltage": use_printer(image)}
+        return {"printed": True, "length_mm": length, "voltage": use_printer(image, density)}
 
 
 class Handler(BaseHTTPRequestHandler):

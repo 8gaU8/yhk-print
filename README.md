@@ -89,6 +89,7 @@ yhk-print photo.jpg --via ble              # Bluetoothを指定（usbも指定�
 yhk-print photo.jpg --rotate 90            # 時計回りに90度回転
 yhk-print qr.png --no-dither               # 文字やQRコード向けに、白黒をはっきり分ける
 yhk-print photo.jpg --halftone 1           # 丸い網点で表現。数字は点の間隔（0.5〜5mm）
+yhk-print photo.jpg --density 15           # 薄く印刷。0（最も薄い）〜31（最も濃い、既定）
 yhk-print photo.jpg --preview preview.png  # 印刷せず、仕上がりを画像で保存
 ```
 

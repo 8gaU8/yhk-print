@@ -22,10 +22,11 @@ def picture(size: tuple[int, int] = (96, 48), kind: str = "PNG") -> bytes:
 class ServerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.jobs: list[Image.Image | None] = []
+        self.densities: list[int] = []
         self.failure: Exception | None = None
         self.active = 0
 
-        def printer(image: Image.Image | None) -> float:
+        def printer(image: Image.Image | None, density: int = yhk.DARKEST) -> float:
             self.active += 1
             self.assertEqual(self.active, 1, "two jobs reached the printer at once")
             threading.Event().wait(0.02)
@@ -33,6 +34,7 @@ class ServerTests(unittest.TestCase):
             if self.failure:
                 raise self.failure
             self.jobs.append(image)
+            self.densities.append(density)
             return 4.1
 
         for target, name, value in (
@@ -63,6 +65,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual([job.size for job in self.jobs], [(384, 192), (384, 768)])
         self.assertEqual(self.call("/print?halftone=1.5", picture()), (200, expected))
         self.assertNotEqual(self.jobs[2].tobytes(), self.jobs[0].tobytes())
+        self.assertEqual(self.call("/print?density=0", picture())[0], 200)
+        self.assertEqual(self.densities, [31, 31, 31, 0])
 
     def test_status_does_not_print(self) -> None:
         self.assertEqual(self.call("/status"), (200, {"voltage": 4.1}))
@@ -78,6 +82,9 @@ class ServerTests(unittest.TestCase):
             ("/print?halftone=nan", picture(), {}, 400),
             ("/print?halftone=big", picture(), {}, 400),
             ("/print?halftone=1&dither=0", picture(), {}, 400),
+            ("/print?density=32", picture(), {}, 400),
+            ("/print?density=-1", picture(), {}, 400),
+            ("/print?density=dark", picture(), {}, 400),
             ("/print", picture((10, 2000)), {}, 400),
             ("/print", b"", {}, 413),
             ("/print", picture(), {"Origin": "https://example.com"}, 403),

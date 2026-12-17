@@ -70,7 +70,7 @@ class RenderTests(unittest.TestCase):
         image = self.render(source, dither=False)
         self.assertEqual(image.size, (384, 200))
         [job] = yhk.build_blocks(image, image.height)
-        row = job[len(yhk.START) + 8 :][:48]
+        row = job[len(yhk.START) + 9 :][:48]
         self.assertEqual((row[:23], row[-23:]), (b"\xff" * 23, b"\x00" * 23))
 
     def test_rotates_clockwise(self) -> None:
@@ -94,11 +94,13 @@ class RenderTests(unittest.TestCase):
     def test_blocks_cover_every_row_once(self) -> None:
         image = Image.effect_noise((384, 250), 80).convert("1")
         blocks = yhk.build_blocks(image, 120)
-        blocks[0] = blocks[0].removeprefix(yhk.START)
+        self.assertTrue(blocks[0].startswith(yhk.START + b"\x1f"))  # the darkest by default
+        self.assertTrue(yhk.build_blocks(image, 120, 0)[0].startswith(yhk.START + b"\x00"))
+        blocks[0] = blocks[0].removeprefix(yhk.START + b"\x1f")
         blocks[-1] = blocks[-1].removesuffix(yhk.FEED)
         self.assertEqual([int.from_bytes(b[6:8], "little") for b in blocks], [120, 120, 10])
         [whole] = yhk.build_blocks(image, 250)
-        rows = whole.removeprefix(yhk.START).removesuffix(yhk.FEED)[8:]
+        rows = whole.removeprefix(yhk.START + b"\x1f").removesuffix(yhk.FEED)[8:]
         self.assertEqual(b"".join(b[8:] for b in blocks), rows)
 
 

@@ -28,7 +28,8 @@ if not LINUX:  # There the kernel's printer driver is enough, and only Pillow is
 
 WIDTH = 384  # dots, 48 mm
 DOTS_PER_MM = 8
-START = b"\x1b\x40\x1d\x49\xf0\x0f"  # reset, then density 15
+START = b"\x1b\x40\x1d\x49\xf0"  # reset, then set the density to the byte that follows
+DARKEST = 31  # Higher values print the same. 15 is clearly lighter.
 FEED = b"\n\n\n\n"
 # Answered in order with "HV=...,VOLT=4022mv,DPI=384,", so a reply means everything
 # sent before it arrived. Lost data leaves the printer waiting, and silent.
@@ -52,6 +53,14 @@ BLE_CHUNK = 180
 
 class PrintError(Exception):
     """A failure to show to the user without a traceback."""
+
+
+def density_level(text: str) -> int:
+    """Parse a print density, 0 (lightest) to 31 (darkest)."""
+    level = int(text)
+    if not 0 <= level <= DARKEST:
+        raise ValueError(f"the density must be 0 to {DARKEST}")
+    return level
 
 
 def halftone_spacing(text: str) -> float:
@@ -105,7 +114,7 @@ def render(
     return gray.convert("1", dither=Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE)
 
 
-def build_blocks(image: Image.Image, lines: int) -> list[bytes]:
+def build_blocks(image: Image.Image, lines: int, density: int = DARKEST) -> list[bytes]:
     """Split a rendered image into raster commands of at most `lines` rows."""
     blocks = []
     for top in range(0, image.height, lines):
@@ -113,7 +122,7 @@ def build_blocks(image: Image.Image, lines: int) -> list[bytes]:
         size = (WIDTH // 8).to_bytes(2, "little") + part.height.to_bytes(2, "little")
         # The printer burns 1 bits; Pillow stores white as 1.
         blocks.append(b"\x1d\x76\x30\x00" + size + ImageChops.invert(part).tobytes())
-    blocks[0] = START + blocks[0]
+    blocks[0] = START + bytes([density]) + blocks[0]
     blocks[-1] += FEED
     return blocks
 
@@ -129,7 +138,10 @@ def check_reply(reply: bytes) -> float:
     )
 
 
-def find_usb() -> Callable[[Image.Image | None], float] | None:
+Printer = Callable[..., float]  # (image or None, density=DARKEST) -> battery voltage
+
+
+def find_usb() -> Printer | None:
     """Return a function that prints on the connected printer, if there is one."""
     if LINUX:
         paths = sorted(glob.glob("/dev/usb/lp*"))
@@ -152,6 +164,7 @@ def print_blocks(
     read: Callable[[float], bytes],
     write: Callable[[bytes], None],
     image: Image.Image | None,
+    density: int = DARKEST,
 ) -> float:
     """Print over USB and return the battery voltage; without an image only ask for it.
 
@@ -172,7 +185,7 @@ def print_blocks(
         data, received = received[: end.end()], received[end.end() :]
         return data
 
-    rasters = build_blocks(image, USB_RASTER_LINES) if image else []
+    rasters = build_blocks(image, USB_RASTER_LINES, density) if image else []
     while reply(0.1):
         pass  # A late reply to a failed job must not confirm this one.
     write(STATUS)
@@ -194,7 +207,9 @@ def print_blocks(
     return voltage
 
 
-def print_usb(device: Any, interface: Any, image: Image.Image | None) -> float:
+def print_usb(
+    device: Any, interface: Any, image: Image.Image | None, density: int = DARKEST
+) -> float:
     def endpoint(direction: int) -> Any:
         return next(
             item
@@ -215,12 +230,12 @@ def print_usb(device: Any, interface: Any, image: Image.Image | None) -> float:
     incoming, outgoing = endpoint(usb.util.ENDPOINT_IN), endpoint(usb.util.ENDPOINT_OUT)
     usb.util.claim_interface(device, interface.bInterfaceNumber)
     try:
-        return print_blocks(read, write, image)
+        return print_blocks(read, write, image, density)
     finally:
         usb.util.dispose_resources(device)
 
 
-def print_lp(path: str, image: Image.Image | None) -> float:
+def print_lp(path: str, image: Image.Image | None, density: int = DARKEST) -> float:
     """Print through the Linux kernel's USB printer device, such as /dev/usb/lp0."""
     try:
         device = os.open(path, os.O_RDWR | os.O_NONBLOCK)
@@ -245,12 +260,12 @@ def print_lp(path: str, image: Image.Image | None) -> float:
             data = data[os.write(device, data) :]
 
     try:
-        return print_blocks(read, write, image)
+        return print_blocks(read, write, image, density)
     finally:
         os.close(device)
 
 
-async def print_ble(image: Image.Image | None) -> float:
+async def print_ble(image: Image.Image | None, density: int = DARKEST) -> float:
     """Print over Bluetooth and return the voltage; without an image only ask for it."""
     device = await BleakScanner.find_device_by_filter(
         lambda found, seen: (seen.local_name or found.name or "").startswith(BLE_NAME_PREFIX),
@@ -261,7 +276,7 @@ async def print_ble(image: Image.Image | None) -> float:
     replies: asyncio.Queue[bytes] = asyncio.Queue()
     async with BleakClient(device) as client:
         await client.start_notify(BLE_NOTIFY, lambda _, data: replies.put_nowait(bytes(data)))
-        [job] = build_blocks(image, image.height) if image else [b""]
+        [job] = build_blocks(image, image.height, density) if image else [b""]
         data = job + STATUS
         for start in range(0, len(data), BLE_CHUNK):
             # Unacknowledged writes overrun the printer and cut long images short.
@@ -276,7 +291,7 @@ async def print_ble(image: Image.Image | None) -> float:
         return check_reply(reply)
 
 
-def find_printer(via: str = "auto") -> tuple[str, Callable[[Image.Image | None], float]]:
+def find_printer(via: str = "auto") -> tuple[str, Printer]:
     """Return the connection's name and a function that prints and returns the voltage."""
     if LINUX and via == "ble":
         raise PrintError("Bluetooth is not supported on Linux")
@@ -285,9 +300,9 @@ def find_printer(via: str = "auto") -> tuple[str, Callable[[Image.Image | None],
     if LINUX or via == "usb":
         raise PrintError("no YHK-C304 is connected by USB")
 
-    def ble_printer(image: Image.Image | None) -> float:
+    def ble_printer(image: Image.Image | None, density: int = DARKEST) -> float:
         try:
-            return asyncio.run(print_ble(image))
+            return asyncio.run(print_ble(image, density))
         except BleakError as error:
             raise PrintError(error) from error
 
@@ -321,6 +336,12 @@ def main() -> None:
         help="print round dots this far apart (0.5 to 5; try 1)",
     )
     parser.add_argument(
+        "--density",
+        type=density_level,
+        default=DARKEST,
+        help=f"0 (lightest) to {DARKEST} (darkest, default); lower it to spare the print head",
+    )
+    parser.add_argument(
         "--preview",
         metavar="FILE",
         help="save the result as an image instead of printing",
@@ -339,7 +360,7 @@ def main() -> None:
             raise PrintError(f"the image is too long to print ({length})")
         name, printer = find_printer(args.via)
         print(f"Printing {length} over {name}...")
-        printer(image)
+        printer(image, args.density)
         print("Done")
     except (PrintError, OSError, ValueError) as error:
         sys.exit(f"yhk-print: {error}")
